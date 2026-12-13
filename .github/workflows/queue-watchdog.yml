@@ -1,0 +1,48 @@
+name: veilzonsubs queue watchdog
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: queue-watchdog
+  cancel-in-progress: false
+
+jobs:
+  ensure-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ensure VVC queue runner on Altare
+        env:
+          ALTARE_SSH_KEY: ${{ secrets.ALTARE_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$ALTARE_SSH_KEY" > ~/.ssh/kon_altare
+          chmod 600 ~/.ssh/kon_altare
+          ssh -i ~/.ssh/kon_altare -p 25648 \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=20 -o BatchMode=yes \
+            root@nl-ams03.altare.global 'bash -s' <<'EOSSH'
+          cd /root/ffvvc/work 2>/dev/null || { echo "no work dir (sandbox down?)"; exit 0; }
+          [ -f queue.txt ] || { echo "no queue.txt"; exit 0; }
+          if pgrep -f "^bash /root/ffvvc/work/run_queue.sh" >/dev/null; then
+            echo "runner already running"
+            tail -3 queue.log
+            exit 0
+          fi
+          if pgrep -f "^python3 /root/ffvvc/seg_encode.py" >/dev/null; then
+            echo "standalone encode running, leaving it alone"
+            exit 0
+          fi
+          left=$(python3 /root/ffvvc/queue_left.py 2>/dev/null || echo 0)
+          echo "episodes left: $left"
+          if [ "${left:-0}" -gt 0 ] 2>/dev/null; then
+            nohup bash /root/ffvvc/work/run_queue.sh >> queue.log 2>&1 &
+            echo "runner started"
+          else
+            echo "queue empty, nothing to do"
+          fi
+          tail -5 queue.log
+          EOSSH
